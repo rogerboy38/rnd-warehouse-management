@@ -509,6 +509,24 @@ TRACK_OFF_ENABLE_TEXT = (
     "changed a plan from its Version rows, which are written only while Track Changes is on. Nothing done: a user "
     "with the role {1} must turn Track Changes on for Production Plan (Customize Form), then run enable again."
 )
+# TASKS-548 item 3 (option a): while the locks hold (`_locked`: the workflow on or its install recorded), Customize
+# Form cannot turn Track Changes on (the lock refuses the setter's insert or change), so the text above would point at
+# a refused route. Then: the recorded setter deleted (only a database write can do it while locked) -> disable, then
+# enable, which makes it again; a setter saying 0 (also only a database write while locked) -> disable first, which
+# lifts the locks, then Customize Form if still off, then enable. Never a re-made setter while plans wait: the way out
+# runs `disable`, whose `enable` after it sends every draft back to Draft (Track Changes was off, edits unrecorded).
+TRACK_MISSING_ENABLE_TEXT = (
+    "Track Changes is off on Production Plan: the Property Setter {0} that this module made was deleted. The "
+    "confirmation reads who requested and who changed a plan from its Version rows, which are written only while "
+    "Track Changes is on. Nothing done: a user with the role {1} must run disable, then run enable again, which makes "
+    "it again."
+)
+TRACK_OFF_LOCKED_ENABLE_TEXT = (
+    "Track Changes is off on Production Plan (Property Setter {0}). The confirmation reads who requested and who "
+    "changed a plan from its Version rows, which are written only while Track Changes is on. Nothing done: a user "
+    "with the role {1} must run disable first, then turn Track Changes on for Production Plan (Customize Form) if it "
+    "is still off, then run enable again."
+)
 
 
 RECORDED_DELETED = "{0}, recorded, now deleted"
@@ -551,7 +569,10 @@ def track_changes_setter_case():
     if mine:
         return "this module's own (recorded, system generated): disable deletes it"
     if missing:
-        return "recorded but missing: none now; enable makes one again if Track Changes is on, else refuses"
+        return (
+            "recorded but missing: none now; enable makes one again if Track Changes is on, else: run disable, then"
+            " enable"
+        )
     if not setter:
         return "none: the confirmation is refused while the workflow is on; enable makes this module's own"
     who = "recorded earlier, then re-made in Customize Form" if theirs else "not recorded"
@@ -585,8 +606,8 @@ def track_changes_setter_status():
 
 # While the workflow is on (or its install is recorded, SF2), the Production Plan track_changes Property Setter cannot
 # be inserted, changed or deleted, except by this module's own writes (`enable`, `disable`), marked in a module
-# variable for the length of the write only. Nothing else can set it: a Server Script cannot import this module (safe_exec), no request field reaches it,
-# and `enable` / `disable` are not whitelisted (bench execute, a process of their own). Doc events of
+# variable for the length of the write only. Nothing else can set it: a Server Script cannot import this module
+# (safe_exec), no request field reaches it, and `enable` / `disable` are not whitelisted (bench execute, a process of their own). Doc events of
 # Property Setter (hooks.py): before_validate (every insert and save, also under ignore_validate: Frappe skips
 # `validate`, never `before_validate`) and on_trash (every delete_doc / doc.delete). Routes with no doc event are
 # ruling 91's trusted powers and are left: frappe.db.set_value (also from a Server Script), frappe.db.delete, raw
@@ -925,14 +946,13 @@ def enable():
         return status()
     blocked = track_changes_blocked()
     if blocked:
-        label_es, label = blocked, blocked
-        if isinstance(blocked, tuple):  # the recorded setter, deleted by Customize Form's untick
-            label_es, label = _(RECORDED_DELETED, lang="es").format(blocked[0]), RECORDED_DELETED.format(blocked[0])
-        say(
-            _(TRACK_OFF_ENABLE_TEXT, lang="es").format(label_es, _(SYSTEMS, lang="es"))
-            + " / "
-            + TRACK_OFF_ENABLE_TEXT.format(label, SYSTEMS)
-        )
+        if isinstance(blocked, tuple):  # the recorded setter, deleted (TASKS-548 item 3: disable, then enable)
+            text, name = TRACK_MISSING_ENABLE_TEXT, blocked[0]
+        elif installed() or frappe.db.get_value("Workflow", WORKFLOW, "is_active"):  # a setter saying 0, locked
+            text, name = TRACK_OFF_LOCKED_ENABLE_TEXT, blocked
+        else:  # a setter saying 0, nothing locked: Customize Form can turn it on
+            text, name = TRACK_OFF_ENABLE_TEXT, blocked
+        say(_(text, lang="es").format(name, _(SYSTEMS, lang="es")) + " / " + text.format(name, SYSTEMS))
         return status()
     # counted before the Workflow record is made or switched on: Frappe's Workflow.on_update maps the EMPTY states by
     # docstatus with its own UPDATE (update_default_workflow_status), before this module's own pass runs
