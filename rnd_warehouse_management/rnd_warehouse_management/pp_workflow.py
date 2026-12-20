@@ -1225,7 +1225,9 @@ def plan_record(name):
     ):
         try:
             data = json.loads(row.get("data") or "")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
+            # RecursionError (TASKS-548 item 1): a row nested deeper than json's C scanner allows (VM3: ~200,000
+            # levels, ~400 KB, written by Administrator or the database) is unreadable like any other
             data = None
         if not readable(data):
             data = None
@@ -1255,8 +1257,12 @@ def readable(data):
 
 
 def real_user(name):
-    """A row's owner that names an existing User."""
-    return bool(name) and bool(frappe.db.exists("User", name))
+    """The owner of an UNREADABLE row names somebody who can still act (TASKS-548 item 2): an existing, enabled User
+    other than Guest. Administrator counts (a real, enabled account holding every role; it is who can write such a
+    row). Read only for unreadable rows: a readable row's owner is its editor whatever their state now."""
+    if not name or name == "Guest":
+        return False
+    return cint(frappe.db.get_value("User", name, "enabled")) == 1
 
 
 def state_move(data):

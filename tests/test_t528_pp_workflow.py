@@ -284,6 +284,7 @@ class Site:
         # TASKS-541 setter-time check: the Track Changes Property Setter (creation, modified); TASKS-544 item 2: an
         # enabled site always has one (made by `enable` before any plan moved); None = a site without one
         self.track_setter = dict(creation=0, modified=0) if track_changes else None
+        self.disabled_users = set()  # TASKS-548 item 2: User.enabled = 0
         self.record = []  # TASKS-541: the Version rows as the site stores them (owner, data), read back by get_all
         self.inserted = []  # Workflow Action rows made by create_workflow_actions_for_roles
         self.actions = []  # Workflow Action rows: name, reference_doctype, reference_name, workflow_state, status, roles
@@ -360,6 +361,10 @@ class Site:
         fallback = db.get_value
 
         def get_value(doctype, filters=None, fieldname="name", *a, **k):
+            if doctype == "User" and isinstance(filters, str) and fieldname == "enabled":  # TASKS-548 item 2
+                if filters == "Guest":  # Frappe's Guest: an existing, enabled User row
+                    return 1
+                return None if filters not in USERS else int(filters not in self.disabled_users)
             if doctype == "Property Setter" and filters == W.TRACK_FILTERS:
                 if not self.track_setter:
                     return None
@@ -373,7 +378,7 @@ class Site:
 
         def exists(doctype, name=None, *a, **k):  # TASKS-544 item 1: a Version row's owner, a User of the site
             if doctype == "User" and isinstance(name, str):
-                return name if name in USERS else None
+                return name if name in USERS or name == "Guest" else None
             return fallback_exists(doctype, name, *a, **k)
 
         db.exists = mock.MagicMock(side_effect=exists)
