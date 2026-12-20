@@ -607,7 +607,9 @@ def track_changes_setter_status():
 # While the workflow is on (or its install is recorded, SF2), the Production Plan track_changes Property Setter cannot
 # be inserted, changed or deleted, except by this module's own writes (`enable`, `disable`), marked in a module
 # variable for the length of the write only. Nothing else can set it: a Server Script cannot import this module
-# (safe_exec), no request field reaches it, and `enable` / `disable` are not whitelisted (bench execute, a process of their own). Doc events of
+# (safe_exec), no request field reaches it, and `enable` / `disable` are not whitelisted (bench execute, a process of
+# their own). Ruling 98 (TASKS-548 item 4): EVERY save of the setter is refused, changed or not (a no-change save still
+# moves its `modified`, which under ruling 86 sends every waiting plan into a new round). Doc events of
 # Property Setter (hooks.py): before_validate (every insert and save, also under ignore_validate: Frappe skips
 # `validate`, never `before_validate`) and on_trash (every delete_doc / doc.delete). Routes with no doc event are
 # ruling 91's trusted powers and are left: frappe.db.set_value (also from a Server Script), frappe.db.delete, raw
@@ -616,17 +618,6 @@ SETTER_LOCK_TEXT = (
     "The Track Changes setting of Production Plan (Property Setter {0}) cannot be added, changed or deleted while the "
     "Production Plan confirmation workflow is on: the confirmation reads who requested and who changed a plan from "
     "the records it keeps. A user with the role {1} must run disable first."
-)
-LOCKED_FIELDS = (
-    "doc_type",
-    "doctype_or_field",
-    "field_name",
-    "row_name",
-    "property",
-    "value",
-    "property_type",
-    "is_system_generated",
-    "module",
 )
 _WRITING = []  # non-empty only inside `setter_writes`
 
@@ -675,23 +666,13 @@ def _locked():
 
 
 def property_setter_before_validate(doc, method=None):
-    """Property Setter before_validate: an insert of the setter, or a save that changes any of LOCKED_FIELDS of it
-    (or turns another setter into it), is refused while the lock is on. A save that changes nothing passes."""
+    """Property Setter before_validate: while the lock is on, any insert or save of the setter, or a save that turns
+    another setter into it, is refused, changed or not (ruling 98)."""
     if not _locked():
         return
     before = doc.get_doc_before_save()
-    if before is None:
-        if is_track_setter(doc):
-            _lock_refuse(doc)
-        return
-    if not (is_track_setter(doc) or is_track_setter(before)):
-        return
-    if any(_norm(f, doc.get(f)) != _norm(f, before.get(f)) for f in LOCKED_FIELDS):
+    if is_track_setter(doc) or is_track_setter(before):
         _lock_refuse(doc)
-
-
-def _norm(field, value):
-    return cint(value) if field == "is_system_generated" else cstr(value)
 
 
 def property_setter_on_trash(doc, method=None):

@@ -141,8 +141,10 @@ class TestTheLock(unittest.TestCase):
         with mock.patch.object(W, "_", side_effect=tr), self.assertRaises(frappe.PermissionError):
             W.property_setter_before_validate(saved({"property": "track_changes"}, before=other))
 
-    def test_a_save_that_changes_nothing_passes(self):
-        W.property_setter_before_validate(saved({"is_system_generated": True, "value": 1}))  # same, other types
+    def test_a_save_that_changes_nothing_is_refused_too(self):
+        """Ruling 98 (TASKS-548 item 4): a no-change save still moves `modified`; refused like any other."""
+        self.refused(W.property_setter_before_validate, saved({}))
+        self.refused(W.property_setter_before_validate, saved({"is_system_generated": True, "value": 1}))
 
     def test_other_setters_pass(self):
         other = Setter(dict(track(), property="allow_rename", name="Production Plan-main-allow_rename"))
