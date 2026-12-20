@@ -97,6 +97,32 @@ class TestItem2WhoCountsAsTheOwner(unittest.TestCase):
                 s.act("u-prod", name, W.CONFIRM_PRODUCTION)
                 self.assertEqual(s.row(name)["workflow_state"], W.CONFIRMED)
 
+    def test_a_ghost_row_never_shadows_the_real_latest_editor(self):
+        """The second read's four cases: u-all's watched edit, then an unreadable row owned by Guest or by a disabled
+        user, either before the request or after it with the way out moving the request past it. u-all stays the
+        latest editor and is refused; a third user confirms."""
+        for owner in ("Guest", "u-both"):
+            for where in ("before the request", "after it, then the way out"):
+                with self.subTest(owner=owner, where=where), Site() as s:
+                    s.disabled_users.add("u-both")
+                    name = s.add(owner="u-planner2")
+                    edit(s, "u-all", name)
+                    if where == "before the request":
+                        unreadable(s, name, owner, "{not json")
+                        s.act("u-planner", name, W.REQUEST)
+                    else:
+                        s.act("u-planner", name, W.REQUEST)
+                        unreadable(s, name, owner, "{not json")
+                        with self.assertRaises(fw.WorkflowPermissionError):  # the round fails closed first
+                            s.act("u-prod", name, W.CONFIRM_PRODUCTION)
+                        s.act("u-prod", name, W.SEND_BACK)
+                        s.act("u-planner", name, W.REQUEST)
+                    with self.assertRaises(fw.WorkflowPermissionError) as caught:
+                        s.act("u-all", name, W.CONFIRM_PRODUCTION)
+                    self.assertIn("you made the latest change", str(caught.exception))
+                    s.act("u-prod", name, W.CONFIRM_PRODUCTION)
+                    self.assertEqual(s.row(name)["workflow_state"], W.CONFIRMED)
+
     def test_administrator_counts_as_a_real_owner(self):
         with Site() as s:
             name = requested(s, owner="u-planner2", requester="u-planner")

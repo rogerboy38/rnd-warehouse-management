@@ -1205,7 +1205,8 @@ def setter_changed_since(requested_at):
 # the whole record "missing" (which nothing could clear): it counts as a watched edit by its `owner`, and reading
 # goes on. Its owner then cannot confirm (the latest-editor rule). An owner that is empty or names no User row cannot be
 # matched to anybody: the row fails closed for that plan only while it is newer than the round's request; a newer
-# request (send back, request again) restores the way out. Never for every confirmer forever.
+# request (send back, request again) restores the way out. Never for every confirmer forever. Such a row names no
+# editor either (TASKS-548): the latest-editor rule reads past it to the real latest editor, so it never shadows one.
 UNREADABLE = "a record that cannot be read"
 UNREADABLE_TEXT = (
     "Production Plan {0} cannot be confirmed: a record of a change made after its confirmation was requested cannot "
@@ -1310,12 +1311,22 @@ def latest_request(record, stored):
 
 def latest_editor(record):
     """(owner, watched fieldnames, creation) of the newest Version changing a watched field or table (a row that cannot
-    be read included), else (None, [], None)."""
+    be read included when its owner can act, `real_user`; one owned by nobody is skipped), else (None, [], None)."""
     for owner, data, at in record:
         changed = touches_watched(data)
+        if changed == [UNREADABLE] and not real_user(owner):
+            continue  # TASKS-548: a row nobody owns names no editor; the real latest editor is read past it
         if changed:
             return owner, changed, at
     return None, [], None
+
+
+def ghost_since(record, requested_at):
+    """An unreadable row owned by nobody who can act (`real_user`), written at or after the round's request: the plan
+    fails closed for that round (TASKS-544 item 1, TASKS-548 item 2)."""
+    return any(
+        data is None and at is not None and at >= requested_at and not real_user(owner) for owner, data, at in record
+    )
 
 
 def refuse_own_confirmation(doc, stored, user):
@@ -1368,14 +1379,14 @@ def refuse_own_confirmation(doc, stored, user):
             + " / "
             + REQUESTER_TEXT.format(doc.name, production[1])
         )
-    editor, changed, edited_at = latest_editor(record)
-    if changed == [UNREADABLE] and not real_user(editor) and edited_at is not None and edited_at >= requested_at:
+    if ghost_since(record, requested_at):
         planner = _(PLANNER, lang="es"), PLANNER
         _refuse(
             _(UNREADABLE_TEXT, lang="es").format(doc.name, production[0], planner[0])
             + " / "
             + UNREADABLE_TEXT.format(doc.name, production[1], planner[1])
         )
+    editor, changed, _edited_at = latest_editor(record)
     if editor == user:
         english = ", ".join(WATCHED_TABLES.get(f) or WATCHED_FIELDS.get(f) or f for f in changed)
         spanish = ", ".join(_(WATCHED_TABLES.get(f) or WATCHED_FIELDS.get(f) or f, lang="es") for f in changed)
