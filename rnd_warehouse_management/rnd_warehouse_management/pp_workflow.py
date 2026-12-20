@@ -1529,6 +1529,11 @@ EDIT_WITH_ACTION_TEXT = (
 RESET_TEXT = (
     "Production Plan {0} went back to Draft: {1} changed after the confirmation. Production must confirm it again."
 )
+# TASKS-548 item 6: from Awaiting Production nothing was confirmed yet; the change cancelled the request
+REQUEST_RESET_TEXT = (
+    "Production Plan {0} went back to Draft: {1} changed while its confirmation was requested, which cancelled the "
+    "request. A user with the role {2} must request the confirmation again."
+)
 
 
 def on_update(doc, method=None):
@@ -1554,8 +1559,16 @@ def on_update(doc, method=None):
     keep_actions_current(doc, stored)
     english = ", ".join(WATCHED_TABLES.get(f) or WATCHED_FIELDS[f] for f in changed)
     spanish = ", ".join(_(WATCHED_TABLES.get(f) or WATCHED_FIELDS[f], lang="es") for f in changed)
+    if stored == AWAIT_PRODUCTION:
+        text = (
+            _(REQUEST_RESET_TEXT, lang="es").format(doc.name, spanish, _(PLANNER, lang="es"))
+            + "<br>"
+            + REQUEST_RESET_TEXT.format(doc.name, english, PLANNER)
+        )
+    else:
+        text = _(RESET_TEXT, lang="es").format(doc.name, spanish) + "<br>" + RESET_TEXT.format(doc.name, english)
     frappe.msgprint(
-        _(RESET_TEXT, lang="es").format(doc.name, spanish) + "<br>" + RESET_TEXT.format(doc.name, english),
+        text,
         title=_(WORKFLOW, lang="es") + " / " + WORKFLOW,
         indicator="orange",
     )

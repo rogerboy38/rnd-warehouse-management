@@ -74,7 +74,9 @@ class TestProjectAndCompanyAreWatched(unittest.TestCase):
                         self.assertEqual(row[field], NEW[field])
                         self.assertEqual(len(said.calls), 1)
                         label_en = LABEL[field]
-                        self.assertIn(f": {label_en} changed after the confirmation", str(said.calls[0][0]))
+                        # TASKS-548 item 6: from Awaiting Production the notice says the request was cancelled
+                        how = "changed after the confirmation" if state == "Confirmed" else "changed while its"
+                        self.assertIn(f": {label_en} {how}", str(said.calls[0][0]))
 
     def test_the_same_change_on_a_draft_is_a_plain_edit(self):
         for field in FIELDS:
