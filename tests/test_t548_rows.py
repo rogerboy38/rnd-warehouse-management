@@ -120,6 +120,19 @@ class TestItem2WhoCountsAsTheOwner(unittest.TestCase):
             s.act("u-prod", name, W.CONFIRM_PRODUCTION)  # nobody else is stopped
             self.assertEqual(s.row(name)["workflow_state"], W.CONFIRMED)
 
+    def test_a_readable_edit_newer_than_the_request_by_a_since_disabled_user_stops_only_that_user(self):
+        """A readable watched edit recorded after the request without a reset (e.g. saved while the box was off,
+        TASKS-544 SF2), its author disabled since: that author stays the editor; nobody else is stopped."""
+        with Site() as s:
+            name = requested(s, owner="u-planner2", requester="u-planner")
+            s.put_version(name, "u-both", [["reserve_stock", 0, 1]])
+            s.disabled_users.add("u-both")
+            with self.assertRaises(fw.WorkflowPermissionError) as caught:
+                s.act("u-both", name, W.CONFIRM_PRODUCTION)
+            self.assertIn("you made the latest change", str(caught.exception))
+            s.act("u-prod", name, W.CONFIRM_PRODUCTION)
+            self.assertEqual(s.row(name)["workflow_state"], W.CONFIRMED)
+
     def test_real_user(self):
         with Site() as s:
             s.disabled_users.add("u-both")
