@@ -649,7 +649,11 @@ class TestTheRecord(unittest.TestCase):
                 ]
             ),
         )
-        self.assertFalse([r for r in W.spec_transitions() if r["condition"]])  # no condition left (ruling 81)
+        # ruling 81 left no condition; ruling 148 puts one on Submit only: the confirmer is not offered it
+        self.assertEqual(
+            [(r["action"], r["condition"]) for r in W.spec_transitions() if r["condition"]],
+            [("Submit", "doc.amb_production_confirmed_by != frappe.session.user")],
+        )
         self.assertEqual(
             [r for r in W.spec_transitions() if r["next_state"] == "Submitted"],
             [r for r in W.spec_transitions() if (r["state"], r["action"]) == ("Confirmed", "Submit")],

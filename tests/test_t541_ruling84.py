@@ -90,11 +90,16 @@ class TestTheRequesterCannotConfirm(unittest.TestCase):
             s.act("u-all", name, W.SUBMIT)  # the requester holds Planeacion
             self.assertEqual((s.row(name)["workflow_state"], s.row(name)["docstatus"]), (W.SUBMITTED, 1))
 
-    def test_a_confirmer_holding_planeacion_may_submit(self):
+    def test_a_confirmer_holding_planeacion_may_not_submit(self):
+        """Ruling 148 (TASKS-575) reverses what this test showed: the confirmer is not offered Submit; another
+        planner submits."""
         with Site() as s:
             name = requested(s, owner="u-planner2", requester="u-planner")
             s.act("u-all", name, W.CONFIRM_PRODUCTION)  # u-all neither created, requested nor edited it
-            s.act("u-all", name, W.SUBMIT)
+            with self.assertRaises(fw.WorkflowTransitionError):
+                s.act("u-all", name, W.SUBMIT)
+            self.assertEqual((s.row(name)["workflow_state"], s.row(name)["docstatus"]), (W.CONFIRMED, 0))
+            s.act("u-planner", name, W.SUBMIT)
             self.assertEqual((s.row(name)["workflow_state"], s.row(name)[W.CONFIRMER_FIELD]), (W.SUBMITTED, "u-all"))
 
     def test_the_latest_request_counts_after_a_send_back(self):
