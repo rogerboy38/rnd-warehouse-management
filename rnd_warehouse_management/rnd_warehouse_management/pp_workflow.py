@@ -32,7 +32,7 @@ Frappe skips `before_submit` under `flags.ignore_validate`, never `before_valida
 THE CONFIRMER: entering Confirmed writes the confirming user into the hidden field `amb_production_confirmed_by`
 (Workflow Document State `update_field`, an expression); a send-back to Draft empties it. It is the record of who
 gave the Production confirmation (the plan audit's C1 / C2 read it). `before_validate` lets the field change only
-with those two transitions, and refuses every confirmation by the creator (also for Administrator, whom
+with those two transitions (never on a submit, TASKS-575 S1), and refuses every confirmation by the creator (also for Administrator, whom
 `has_approval_access` lets through).
 
 THE CONFIRMER DOES NOT SUBMIT (ruling 148): the user the field names (the latest confirmation: a send-back empties it,
@@ -1144,6 +1144,12 @@ def before_validate(doc, method=None):
                     "Production Plan {0} cannot be submitted from the state {1}. It is submitted only by the "
                     "workflow action {2} from the state {3}, after the Production confirmation."
                 ).format(doc.name, _(stored or DRAFT), _(SUBMIT), _(CONFIRMED))
+            )
+        # the record of who confirmed is kept through the submit (TASKS-575 S1): Confirm Production is its only
+        # writer, so a submit carrying another name, or none, is refused like any other change of it
+        if (doc.get(CONFIRMER_FIELD) or None) != (before.get(CONFIRMER_FIELD) or None):
+            _refuse(
+                _("{0} is set only by the confirmation workflow of the Production Plan.").format(_(CONFIRMER_LABEL))
             )
         return
     stored_by = (before.get(CONFIRMER_FIELD) if before else None) or None
