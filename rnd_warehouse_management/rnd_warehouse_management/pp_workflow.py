@@ -35,6 +35,11 @@ gave the Production confirmation (the plan audit's C1 / C2 read it). `before_val
 with those two transitions, and refuses every confirmation by the creator (also for Administrator, whom
 `has_approval_access` lets through).
 
+THE CONFIRMER DOES NOT SUBMIT (ruling 148): the user the field names (the latest confirmation: a send-back empties it,
+the next Confirm Production writes the new confirmer) is refused every submit of the plan and every move from Confirmed
+to Submitted, by every route, Administrator included; the Submit transition's condition keeps the button from them.
+A Confirmed plan whose field is empty (written outside the workflow) fails closed: sent back and requested again.
+
 AN EDIT COSTS THE CONFIRMATION (ruling 73): while the plan is Awaiting Production or Confirmed, a
 save that is not itself a workflow transition and changes a WATCHED table or switch (WATCHED_TABLES, WATCHED_FIELDS:
 exactly what the plan audit's C2 watches) sends the plan back to Draft and empties the confirmer, by whatever route
@@ -103,10 +108,14 @@ STATES = {
 }
 # entering the state writes the confirmer field: Confirmed the acting user, Draft (a send-back) empties it
 STATE_UPDATES = {CONFIRMED: ("frappe.session.user", 1), DRAFT: (None, 0)}
+# Ruling 148: the confirmer is not offered Submit. Frappe evaluates a transition's condition on the server
+# (`get_transitions`), for the form's buttons and for `apply_workflow` alike; `before_validate` refuses every other
+# route (`refuse_confirmer_submit`).
+CONFIRMER_SUBMIT_CONDITION = f"doc.{CONFIRMER_FIELD} != frappe.session.user"
 TRANSITIONS = (
     (DRAFT, REQUEST, AWAIT_PRODUCTION, PLANNER, 1, None),
     (AWAIT_PRODUCTION, CONFIRM_PRODUCTION, CONFIRMED, PRODUCTION, 0, None),
-    (CONFIRMED, SUBMIT, SUBMITTED, PLANNER, 1, None),
+    (CONFIRMED, SUBMIT, SUBMITTED, PLANNER, 1, CONFIRMER_SUBMIT_CONDITION),
 ) + tuple((state, SEND_BACK, DRAFT, PRODUCTION, 1, None) for state in DRAFT_STATES[1:])
 
 # the least a confirmer needs on Production Plan on Frappe 16.17.5: `get_transitions` asks read, `apply_workflow`
@@ -1126,6 +1135,8 @@ def before_validate(doc, method=None):
                 + " / "
                 + EDIT_WITH_ACTION_TEXT.format(doc.name, english, stored)
             )
+    if before and stored == CONFIRMED and (new == SUBMITTED or getattr(doc, "_action", None) == "submit"):
+        refuse_confirmer_submit(doc, before, user)
     if getattr(doc, "_action", None) == "submit":
         if stored != CONFIRMED or new != SUBMITTED:
             _refuse(
@@ -1397,6 +1408,37 @@ def refuse_own_confirmation(doc, stored, user):
         )
 
 
+# Ruling 148: the user who gave the plan's latest Production confirmation does not submit it. Read from the STORED
+# confirmer field (written only by Confirm Production, emptied by every send-back and reset: `before_validate` lets
+# nothing else change it), never from `modified_by` nor from what the submitting save carries.
+CONFIRMER_SUBMIT_TEXT = "Production Plan {0}: you confirmed it, so another user with the role {1} must submit it."
+NO_CONFIRMER_TEXT = (
+    "Production Plan {0} cannot be submitted: the record of who confirmed it is missing. A user with the role {1} "
+    "must send it back, and a user with the role {2} must request the confirmation again."
+)
+
+
+def refuse_confirmer_submit(doc, before, user):
+    """Ruling 148, on a submit from Confirmed (or a move to Submitted) by any route. The same reach as the two-people
+    rule of the confirmation (`refuse_own_confirmation`): every user, Administrator included; only the switch off
+    (`before_validate` returns first) and writes that run no document hook (db_set, SQL) are outside it."""
+    confirmer = before.get(CONFIRMER_FIELD) or None
+    if confirmer is None:
+        planner, production = (_(PLANNER, lang="es"), PLANNER), (_(PRODUCTION, lang="es"), PRODUCTION)
+        _refuse(
+            _(NO_CONFIRMER_TEXT, lang="es").format(doc.name, production[0], planner[0])
+            + " / "
+            + NO_CONFIRMER_TEXT.format(doc.name, production[1], planner[1])
+        )
+    if confirmer == user:
+        planner = _(PLANNER, lang="es"), PLANNER
+        _refuse(
+            _(CONFIRMER_SUBMIT_TEXT, lang="es").format(doc.name, planner[0])
+            + " / "
+            + CONFIRMER_SUBMIT_TEXT.format(doc.name, planner[1])
+        )
+
+
 def watched_changes(before, doc):
     """The watched fieldnames a save changes, in WATCHED order: Frappe's own `get_diff` (the one `save_version` uses
     to write the Version row C2 reads), restricted to WATCHED_FIELDS ("changed") and WATCHED_TABLES (rows added,
@@ -1430,6 +1472,25 @@ def keep_actions_current(doc, stored):
     open_missing_action(doc)
 
 
+class RoleView(frappe._dict):
+    """A plan's fields as a transition condition reads them (`is_transition_condition_satisfied` calls `as_dict`)."""
+
+    def as_dict(self, *args, **kwargs):
+        return frappe._dict(self)
+
+
+def role_view(doc):
+    """The plan as the next transitions are read for a ROLE's Open row: the confirmer field emptied. Ruling 148's
+    condition on Submit leaves out ONE user (the confirmer), not the role, and Frappe evaluates it as the acting user,
+    who right after Confirm Production IS the confirmer: read as is, Planeacion would get no Open row for Confirmed.
+    Takes a Document or the plain dict `enable` passes."""
+    from frappe.model.document import Document
+
+    data = doc.as_dict() if isinstance(doc, Document) else frappe._dict(doc)
+    data[CONFIRMER_FIELD] = None
+    return RoleView(data)
+
+
 def open_missing_action(doc):
     """An Open Workflow Action for the plan in its current state, as Frappe makes it on a first visit, when it has
     none: the roles of the state's next transitions (Frappe's `get_next_possible_transitions`, conditions and optional
@@ -1453,7 +1514,7 @@ def open_missing_action(doc):
     )
     if exists:
         return None
-    roles = {t.allowed for t in wa.get_next_possible_transitions(WORKFLOW, state, doc)}
+    roles = {t.allowed for t in wa.get_next_possible_transitions(WORKFLOW, state, role_view(doc))}
     if not roles:
         return None
     wa.create_workflow_actions_for_roles(roles, doc)
