@@ -26,7 +26,7 @@ sys.path.insert(0, HERE)
 import frappe  # noqa: E402
 import frappe.model.workflow as fw  # noqa: E402
 from test_t528_pp_workflow import ROUTES as SUBMIT_ROUTES  # noqa: E402
-from test_t528_pp_workflow import Site, W, form_save, frappe_client, rest_put  # noqa: E402
+from test_t528_pp_workflow import Site, W, bulk, form_save, frappe_client, rest_put  # noqa: E402
 from test_t528_planner_rights import PP_JSON  # noqa: E402
 from test_t534_ghost_rights import GhostSite  # noqa: E402
 from test_t575_confirmer_submit import ACCEPTING_ROUTES, MISSING, REFUSED, confirmed, quiet_lines, said  # noqa: E402
@@ -68,6 +68,31 @@ def by_server_save_ignore_validate(s, name):
     doc.save()
 
 
+def by_server_save_ignore_permissions(s, name):
+    doc = frappe.get_doc(W.DOCTYPE, name)
+    doc.workflow_state = W.SUBMITTED
+    doc.save(ignore_permissions=True)  # server code and integrations
+
+
+class BulkEditFailed(frappe.ValidationError):
+    """The list's bulk edit swallows the refusal into its `failed` list (the message stays in message_log)."""
+
+
+def by_list_bulk_edit(s, name):
+    """List view -> Edit: frappe.desk.doctype.bulk_update.bulk_update.submit_cancel_or_update_docs(..., "update", data)
+    -> _bulk_action -> doc.update(data); doc.save()."""
+    failed = bulk.submit_cancel_or_update_docs(
+        W.DOCTYPE, json.dumps([name]), "update", json.dumps({"workflow_state": W.SUBMITTED})
+    )
+    if failed:
+        raise BulkEditFailed(f"bulk edit failed: {failed}")
+
+
+def refusal(route):
+    """The bulk edit loses the exception's type; every other route raises Frappe's WorkflowPermissionError."""
+    return BulkEditFailed if route == "list bulk edit" else fw.WorkflowPermissionError
+
+
 PLAIN_ROUTES = {
     "form save": by_form_save,
     "REST PUT without docstatus": by_rest_put,
@@ -75,6 +100,8 @@ PLAIN_ROUTES = {
     "frappe.client.set_value": by_client_set_value,
     "server save()": by_server_save,
     "server save() under ignore_validate": by_server_save_ignore_validate,
+    "server save(ignore_permissions=True)": by_server_save_ignore_permissions,
+    "list bulk edit": by_list_bulk_edit,
 }
 
 # every stored state of a plan at docstatus 0 (Awaiting Quality: left by a two-step version until `enable` moves it;
@@ -101,7 +128,7 @@ class TestTheHoleFromConfirmedIsClosed(unittest.TestCase):
                     name = confirmed(s, confirmer="u-prod")
                     before, versions = fingerprint(s, name), len(s.versions)
                     s.as_user(user)
-                    with self.assertRaises(fw.WorkflowPermissionError) as caught:
+                    with self.assertRaises(refusal(route)) as caught:
                         act(s, name)
                     self.assertIn(PLAIN, said(caught))
                     self.assertEqual(fingerprint(s, name), before)  # nothing written: Confirmed, docstatus 0
@@ -133,7 +160,7 @@ class TestEveryStoredState(unittest.TestCase):
                     name = s.add(owner="u-planner2", state=state, by=by)
                     before = fingerprint(s, name)
                     s.as_user("Administrator")  # every role: Frappe's role check never stops it first
-                    with self.assertRaises(fw.WorkflowPermissionError) as caught:
+                    with self.assertRaises(refusal(route)) as caught:
                         act(s, name)
                     self.assertIn(PLAIN, said(caught))
                     self.assertEqual(fingerprint(s, name), before)
@@ -165,7 +192,7 @@ class TestWhichStatesHaveTheHole(unittest.TestCase):
     def test_without_the_refusal_only_confirmed_is_open(self):
         outcome = {}
         for state, by in STORED:
-            with Site() as s, mock.patch.object(W, "refuse_plain_submitted", lambda doc: None):
+            with Site() as s, mock.patch.object(W, "refuse_plain_submitted", lambda doc: None, create=True):
                 name = s.add(owner="u-planner2", state=state, by=by)
                 s.as_user("Administrator")
                 try:
@@ -183,6 +210,17 @@ class TestWhichStatesHaveTheHole(unittest.TestCase):
                 W.SUBMITTED: ("accepted", 0, W.SUBMITTED),  # already stuck: no move, Frappe checks nothing
             },
         )
+
+
+    def test_without_the_refusal_the_list_bulk_edit_stored_submitted_from_confirmed(self):
+        """The list's bulk edit was a hole at base: accepted from Confirmed, the plan left at 0 / Submitted."""
+        for user in ("u-planner", "Administrator"):
+            out = mock.patch.object(W, "refuse_plain_submitted", lambda doc: None, create=True)
+            with self.subTest(user=user), Site() as s, out:
+                name = confirmed(s, confirmer="u-prod")
+                s.as_user(user)
+                by_list_bulk_edit(s, name)
+                self.assertEqual((s.row(name)["docstatus"], s.row(name)["workflow_state"]), (0, W.SUBMITTED))
 
 
 class TestARealSubmitStillWorks(unittest.TestCase):
@@ -220,7 +258,7 @@ class TestTheEarlierRefusalsComeFirst(unittest.TestCase):
             with self.subTest(route=route), Site() as s:
                 name = confirmed(s, confirmer="u-all")
                 s.as_user("u-all")
-                with self.assertRaises(fw.WorkflowPermissionError) as caught:
+                with self.assertRaises(refusal(route)) as caught:
                     act(s, name)
                 self.assertIn(REFUSED, said(caught))
                 self.assertNotIn(PLAIN, said(caught))
@@ -230,7 +268,7 @@ class TestTheEarlierRefusalsComeFirst(unittest.TestCase):
             with self.subTest(route=route), Site() as s:
                 name = s.add(owner="u-planner2", state=W.CONFIRMED, by=None)
                 s.as_user("u-planner")
-                with self.assertRaises(fw.WorkflowPermissionError) as caught:
+                with self.assertRaises(refusal(route)) as caught:
                     act(s, name)
                 self.assertIn(MISSING, said(caught))
                 self.assertNotIn(PLAIN, said(caught))
@@ -322,6 +360,18 @@ class TestEnableFindsAndMovesAStuckPlan(unittest.TestCase):
         " where docstatus = 0 and workflow_state = 'Submitted'"
     )
 
+    def modified(self, site):
+        return site.sqlite.con.execute("select name, modified from `tabProduction Plan` order by name").fetchall()
+
+    def versions(self, site):
+        """enable's Version rows (record_move) as the site stores them: name -> (plan, changed, updater_reference)."""
+        out = {}
+        for (dt, name), row in site.rec.records.items():
+            if dt == "Version" and row.get("ref_doctype") == W.DOCTYPE:
+                data = json.loads(row["data"])
+                out[name] = (row["docname"], data["changed"], data.get("updater_reference"))
+        return out
+
     def test_the_read_and_enable(self):
         with GhostSite(plans=self.PLANS) as site:
             quiet_lines(W.enable)  # from off: every draft to Draft
@@ -332,7 +382,21 @@ class TestEnableFindsAndMovesAStuckPlan(unittest.TestCase):
                 )
             found = site.sqlite.con.execute(self.ONE_READ).fetchall()
             self.assertEqual([r[0] for r in found], ["PP-9999-003"])
+            modified = self.modified(site)
+            versions = set(self.versions(site))
             said_lines = quiet_lines(W.enable)  # the switch on
+            self.assertEqual(self.modified(site), modified)  # a plain UPDATE: no plan's `modified` moves
+            new = {k: v for k, v in self.versions(site).items() if k not in versions}
+            self.assertEqual(
+                list(new.values()),
+                [
+                    (
+                        "PP-9999-003",
+                        [["workflow_state", W.SUBMITTED, W.DRAFT]],  # the confirmer unchanged, so not listed
+                        W.ENABLE_REFERENCE,
+                    )
+                ],
+            )
             plans = site.sqlite.con.execute(
                 "select name, docstatus, workflow_state, amb_production_confirmed_by from `tabProduction Plan`"
                 " order by name"
