@@ -26,7 +26,9 @@ the first state of docstatus 1 (Submitted). So the form's Submit, the list's bul
 (`submit_cancel_or_update_docs`), REST (`docstatus: 1` on update or insert, `run_method=submit`),
 `frappe.client.submit` and a server-side `doc.submit()` all pass from any state; the desk only HIDES the buttons.
 `before_validate` here refuses every submit whose stored state is not Confirmed or whose new state is not
-Submitted (= the workflow's own Submit action, whose role Frappe checks). `before_validate` and not `before_submit`:
+Submitted (= the workflow's own Submit action, whose role Frappe checks). Nor does Frappe stop a plain save naming
+Submitted from Confirmed (it checks the state, not the docstatus): `before_validate` refuses every save that is not a
+submit and would store Submitted, from any state (TASKS-578). `before_validate` and not `before_submit`:
 Frappe skips `before_submit` under `flags.ignore_validate`, never `before_validate`.
 
 THE CONFIRMER: entering Confirmed writes the confirming user into the hidden field `amb_production_confirmed_by`
@@ -1137,6 +1139,10 @@ def before_validate(doc, method=None):
             )
     if before and stored == CONFIRMED and (new == SUBMITTED or getattr(doc, "_action", None) == "submit"):
         refuse_confirmer_submit(doc, before, user)
+    # TASKS-578 change 1: the state Submitted is stored only by a submit; a plain save naming it is refused (from
+    # Confirmed, Frappe's validate_workflow lets it through for Planeacion and the plan is stuck at docstatus 0)
+    if new == SUBMITTED and getattr(doc, "_action", None) != "submit":
+        refuse_plain_submitted(doc)
     if getattr(doc, "_action", None) == "submit":
         if stored != CONFIRMED or new != SUBMITTED:
             _refuse(
@@ -1443,6 +1449,26 @@ def refuse_confirmer_submit(doc, before, user):
             + " / "
             + CONFIRMER_SUBMIT_TEXT.format(doc.name, planner[1])
         )
+
+
+# TASKS-578 change 1: a save that is not a submit never stores the state Submitted. From Confirmed, Frappe's
+# `validate_workflow` accepts it for Planeacion (the Submit transition names the state; Frappe checks the state, not
+# the docstatus), leaving a plan "Submitted" at docstatus 0 that no transition leaves and no submit accepts. From the
+# other states Frappe already refuses it (no transition into Submitted); this refusal covers every stored state alike.
+PLAIN_SUBMITTED_TEXT = (
+    "Production Plan {0} cannot be left submitted by a plain save: it is submitted only by the workflow action, after "
+    "the Production confirmation, by a user with the role {1}."
+)
+
+
+def refuse_plain_submitted(doc):
+    """TASKS-578 change 1. After the confirmer refusal and the missing-record refusal (`refuse_confirmer_submit`), so
+    the confirmer and a plan without its record get their own sentence first. Every user, Administrator included."""
+    _refuse(
+        _(PLAIN_SUBMITTED_TEXT, lang="es").format(doc.name, _(PLANNER, lang="es"))
+        + " / "
+        + PLAIN_SUBMITTED_TEXT.format(doc.name, PLANNER)
+    )
 
 
 def watched_changes(before, doc):
